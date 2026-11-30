@@ -92,6 +92,10 @@ public:
   int tries = 0;              // tries of the current phase or exchange
   int tries_in_round = 0;     // tries since the walk of endpoints began
   bool in_ck_exchange = false; // a CK0 is out and no reply has come
+  // N5 (D15): the current exchange is a check asked for by check_session():
+  // one try, and only MIDI that arrived after `quick_check_at` postpones it
+  bool quick_check = false;
+  std::chrono::steady_clock::time_point quick_check_at{};
   rtppeer_t::send_event_t::connection_t send_connection;
   rtppeer_t::ck_event_t::connection_t ck_connection;
 
@@ -160,6 +164,11 @@ public:
   void replace_server_addresses(
       const std::vector<rtpmidid::rtpclient_t::endpoint_t> &endpoints);
   void connect();
+  // N5 (D15): the service of a session that is up changed (avahi withdrew it,
+  // or announced it again): one clock sync now, its verdict a tick later. A
+  // server that restarted without a goodbye does not know the session and
+  // does not answer: the session is lost at once, not after ten tries.
+  void check_session();
 
 private:
   void start_control_attempt();

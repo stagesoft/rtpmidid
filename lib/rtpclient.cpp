@@ -344,6 +344,7 @@ void rtpclient_t::state_connect_control() {
 
 void rtpclient_t::start_control_attempt() {
   timer.disable();
+  quick_check = false; // N5: a check belongs to the session it was asked for
 
   // Defensive: if a previous cycle (CK-timeout reconnect, etc.) left either
   // peer bound, close them before re-allocating. Without this, the kernel
@@ -577,17 +578,35 @@ void rtpclient_t::send_ck0_try() {
   timer = poller.add_timer_event(tick, [this] { on_ck_tick(); });
 }
 
+// N5 (D15): only a session that is up is checked; an exchange already running
+// gets its verdict at its next tick.
+void rtpclient_t::check_session() {
+  if (state == WaitSendCkShort || state == WaitSendCkLong) {
+    timer.disable();
+    quick_check = true;
+    quick_check_at = steady::now();
+    handle_event(SendCK);
+  } else if (in_ck_exchange && (state == SendCkShort || state == SendCkLong)) {
+    quick_check = true;
+    quick_check_at = steady::now();
+  }
+}
+
 void rtpclient_t::on_ck_tick() {
   if (!in_ck_exchange || (state != SendCkShort && state != SendCkLong))
     return;
-  if (tries < ck_tries) {
+  if (tries < (quick_check ? 1 : ck_tries)) {
     send_ck0_try();
     return;
   }
   // D10: MIDI from the server's SSRC lately: the server still has the session,
-  // only the replies are lost. The verdict waits, the tries go on.
+  // only the replies are lost. The verdict waits, the tries go on. For a check
+  // (N5) only MIDI sent since it began counts: a server that has just
+  // restarted was sending until it stopped.
+  const auto midi_since = quick_check ? quick_check_at
+                                      : steady::now() - midi_postpones_verdict;
   if (peer.last_midi_at != steady::time_point{} &&
-      steady::now() - peer.last_midi_at < midi_postpones_verdict) {
+      peer.last_midi_at > midi_since) {
     DEBUG("Clock sync unanswered after {} tries, but MIDI keeps coming: "
           "verdict postponed",
           tries);
@@ -606,6 +625,7 @@ void rtpclient_t::on_ck_reply() {
   if (state != SendCkShort && state != SendCkLong)
     return;
   in_ck_exchange = false;
+  quick_check = false; // N5: the server answered, the session stays
   timer.disable();
   if (state == SendCkShort) {
     if (ck_count < 6) {
@@ -641,7 +661,11 @@ void rtpclient_t::state_wait_send_ck_long() {
 void rtpclient_t::state_disconnect_because_cktimeout() {
   timer.disable();
   in_ck_exchange = false;
-  note_down(FMT::format("clock sync unanswered after {} tries", tries));
+  note_down(quick_check ? std::string("clock sync unanswered after its service "
+                                      "changed")
+                        : FMT::format("clock sync unanswered after {} tries",
+                                      tries));
+  quick_check = false;
   last_error = "clock sync unanswered";
   peer.disconnect();
   // The next attempt goes to the same endpoint first (C6), a tick after the

@@ -103,6 +103,8 @@ public:
   // N4: its client has a session up (connected, clock sync answered)
   bool session_up() const;
   void mark_unannounced(int interface);
+  // N5 (D15): its client checks the session now (one clock sync)
+  void check_session();
   std::vector<rtpmidid::rtpclient_t::endpoint_t> client_endpoints() const;
   void endpoints_changed();
   void connect_to_remote_server(const std::string &portname);

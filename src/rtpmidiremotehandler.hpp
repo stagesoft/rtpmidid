@@ -49,6 +49,9 @@ public:
   std::shared_ptr<midirouter_t> router;
   std::shared_ptr<aseq_t> aseq;
   std::vector<known_remote_peer_t> peers;
+  // N4: work deferred to the poller checks this first; it dies with the
+  // handler, so a goodbye that arrives later touches nothing of it
+  std::shared_ptr<bool> alive = std::make_shared<bool>(true);
 
   rtpmidi_remote_handler_t(std::shared_ptr<midirouter_t>,
                            std::shared_ptr<aseq_t>);

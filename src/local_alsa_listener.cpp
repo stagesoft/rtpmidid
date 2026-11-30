@@ -104,8 +104,19 @@ void local_alsa_listener_t::add_endpoint(const std::string &hostname,
   DEBUG("Added endpoint for alsawaiter: {}, hostname: {}, port: {}, "
         "interface: {}",
         remote_name, hostname, port, interface);
+  // N5 (D15): a service announced again may be a new server process that
+  // knows nothing of the session: it is checked once the endpoint is in place.
+  struct check_after_t {
+    local_alsa_listener_t *listener;
+    bool due;
+    ~check_after_t() {
+      if (due)
+        listener->check_session();
+    }
+  } check_after{this, false};
   if (interface >= 0 && unannounced) {
     unannounced = false;
+    check_after.due = true;
     INFO("Service announced again: {} ({}:{} on interface {})", remote_name,
          hostname, port, interface);
   }
@@ -179,6 +190,11 @@ void local_alsa_listener_t::mark_unannounced(int interface) {
     }
   }
   INFO("Service no longer announced: {}; session kept", remote_name);
+}
+
+void local_alsa_listener_t::check_session() {
+  if (auto client = rtpclient.lock())
+    client->check_session();
 }
 
 std::vector<rtpmidid::rtpclient_t::endpoint_t>

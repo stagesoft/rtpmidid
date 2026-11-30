@@ -113,8 +113,12 @@ void rtpmidi_remote_handler_t::watch_goodbye(
   if (!alsawaiter)
     return;
   std::weak_ptr<midipeer_t> weak = peer;
-  alsawaiter->on_goodbye_while_unannounced = [this, name, weak] {
-    rtpmidid::poller.call_later([this, name, weak] {
+  std::weak_ptr<bool> handler_alive = alive;
+  alsawaiter->on_goodbye_while_unannounced = [this, name, weak,
+                                              handler_alive] {
+    rtpmidid::poller.call_later([this, name, weak, handler_alive] {
+      if (handler_alive.expired())
+        return; // the handler is gone (the daemon's end, a test's end)
       auto live = weak.lock();
       if (!live)
         return;
@@ -169,6 +173,9 @@ void rtpmidi_remote_handler_t::remove_peer(const std::string &name,
         alsawaiter->discovered_endpoints() == 1 &&
         alsawaiter->session_up()) {
       alsawaiter->mark_unannounced(interface);
+      // N5 (D15): a server that stopped (a restart sends no goodbye) loses it
+      // now; one that is still there answers and keeps it
+      alsawaiter->check_session();
       return;
     }
     if (alsawaiter && alsawaiter->remove_discovered_endpoint(interface) > 0) {
