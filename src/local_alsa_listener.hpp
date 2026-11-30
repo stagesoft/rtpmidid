@@ -57,6 +57,12 @@ public:
   // The live client, not owned (the router owns it and drops it when the port
   // loses its last subscriber): told when the endpoints change.
   std::weak_ptr<rtpmidid::rtpclient_t> rtpclient;
+  // N4 (1amfwm7fgu7, D14): avahi removed the service while its session was up;
+  // the last endpoint and the session stay. Its owner is told when the peer
+  // says goodbye meanwhile (the listener then goes).
+  bool unannounced = false;
+  std::function<void()> on_goodbye_while_unannounced;
+  rtpmidid::rtppeer_t::status_change_event_t::connection_t goodbye_connection;
   std::string hostname;
   std::string port;
 
@@ -92,6 +98,11 @@ public:
   // discovered endpoints are left.
   size_t remove_discovered_endpoint(int interface);
   size_t discovered_endpoints() const;
+  bool has_discovered_endpoint(int interface) const;
+  bool has_endpoint_given_by_hand() const;
+  // N4: its client has a session up (connected, clock sync answered)
+  bool session_up() const;
+  void mark_unannounced(int interface);
   std::vector<rtpmidid::rtpclient_t::endpoint_t> client_endpoints() const;
   void endpoints_changed();
   void connect_to_remote_server(const std::string &portname);

@@ -23,6 +23,7 @@
 #include "local_alsa_listener.hpp"
 #include "midirouter.hpp"
 #include "rtpmidid/mdns_rtpmidi.hpp"
+#include "rtpmidid/poller.hpp"
 #include "settings.hpp"
 
 // Do nothing or redefine DEBUG0 to DEBUG
@@ -100,11 +101,59 @@ void rtpmidi_remote_handler_t::discover_peer(const std::string &name,
   }
   if (router->add_peer(peer) == MIDIPEER_ID_INVALID)
     return;
+  watch_goodbye(name, peer);
   peers.push_back(known_remote_peer_t{name, peer});
 }
 
+// N4: an unannounced listener whose peer says goodbye goes, after the event
+// that told it (the client is still inside its own handling then).
+void rtpmidi_remote_handler_t::watch_goodbye(
+    const std::string &name, const std::shared_ptr<midipeer_t> &peer) {
+  auto *alsawaiter = dynamic_cast<local_alsa_listener_t *>(peer.get());
+  if (!alsawaiter)
+    return;
+  std::weak_ptr<midipeer_t> weak = peer;
+  alsawaiter->on_goodbye_while_unannounced = [this, name, weak] {
+    rtpmidid::poller.call_later([this, name, weak] {
+      auto live = weak.lock();
+      if (!live)
+        return;
+      for (auto I = peers.begin(); I != peers.end(); ++I) {
+        if (I->alsawaiter != live)
+          continue;
+        auto *waiter = dynamic_cast<local_alsa_listener_t *>(live.get());
+        if (!waiter || !waiter->unannounced)
+          return;
+        if (waiter->has_endpoint_given_by_hand()) {
+          // also [connect_to]: it stays; only the discovered endpoint goes
+          waiter->unannounced = false;
+          std::vector<int> discovered;
+          for (auto &endpoint : waiter->endpoints)
+            if (endpoint.interface >= 0)
+              discovered.push_back(endpoint.interface);
+          for (int interface : discovered)
+            waiter->remove_discovered_endpoint(interface);
+          INFO("Remote peer {}: not announced and it said goodbye; kept, it was "
+               "given by hand",
+               name);
+          return;
+        }
+        INFO("Remove remote peer {} / midipeer {}: not announced and it said "
+             "goodbye",
+             name, live->peer_id);
+        router->remove_peer(live->peer_id);
+        peers.erase(I);
+        return;
+      }
+    });
+  };
+}
+
 // N3: the browser's REMOVE takes that interface's endpoint away; when no
-// discovered endpoint is left, the listener goes.
+// discovered endpoint is left, the listener goes. N4 (D14): not while its
+// session is up (the service's record expired while the network was away;
+// avahi then reports REMOVE and asks no more), nor when it was also given by
+// hand ([connect_to]).
 void rtpmidi_remote_handler_t::remove_peer(const std::string &name,
                                            const std::string &address,
                                            const std::string &port,
@@ -116,9 +165,20 @@ void rtpmidi_remote_handler_t::remove_peer(const std::string &name,
       continue;
     local_alsa_listener_t *alsawaiter =
         dynamic_cast<local_alsa_listener_t *>(I->alsawaiter.get());
+    if (alsawaiter && alsawaiter->has_discovered_endpoint(interface) &&
+        alsawaiter->discovered_endpoints() == 1 &&
+        alsawaiter->session_up()) {
+      alsawaiter->mark_unannounced(interface);
+      return;
+    }
     if (alsawaiter && alsawaiter->remove_discovered_endpoint(interface) > 0) {
       INFO("Remote peer {}: endpoint on interface {} removed, {} left", name,
            interface, alsawaiter->discovered_endpoints());
+      return;
+    }
+    if (alsawaiter && alsawaiter->has_endpoint_given_by_hand()) {
+      INFO("Remote peer {}: no longer announced; kept, it was given by hand",
+           name);
       return;
     }
     INFO("Remove remote peer {} / midipeer {}", I->name,

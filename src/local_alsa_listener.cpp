@@ -104,6 +104,11 @@ void local_alsa_listener_t::add_endpoint(const std::string &hostname,
   DEBUG("Added endpoint for alsawaiter: {}, hostname: {}, port: {}, "
         "interface: {}",
         remote_name, hostname, port, interface);
+  if (interface >= 0 && unannounced) {
+    unannounced = false;
+    INFO("Service announced again: {} ({}:{} on interface {})", remote_name,
+         hostname, port, interface);
+  }
 
   for (auto &endpoint : endpoints) {
     if (interface >= 0 && endpoint.interface == interface) {
@@ -145,6 +150,37 @@ size_t local_alsa_listener_t::discovered_endpoints() const {
   return count;
 }
 
+bool local_alsa_listener_t::has_discovered_endpoint(int interface) const {
+  for (auto &endpoint : endpoints)
+    if (endpoint.interface >= 0 && endpoint.interface == interface)
+      return true;
+  return false;
+}
+
+bool local_alsa_listener_t::has_endpoint_given_by_hand() const {
+  for (auto &endpoint : endpoints)
+    if (endpoint.interface < 0)
+      return true;
+  return false;
+}
+
+bool local_alsa_listener_t::session_up() const {
+  auto client = rtpclient.lock();
+  return client && client->peer.is_connected();
+}
+
+void local_alsa_listener_t::mark_unannounced(int interface) {
+  unannounced = true;
+  for (auto &endpoint : endpoints) {
+    if (endpoint.interface == interface) {
+      INFO("Service no longer announced: {}; session kept at {}:{}",
+           remote_name, endpoint.hostname, endpoint.port);
+      return;
+    }
+  }
+  INFO("Service no longer announced: {}; session kept", remote_name);
+}
+
 std::vector<rtpmidid::rtpclient_t::endpoint_t>
 local_alsa_listener_t::client_endpoints() const {
   std::vector<rtpmidid::rtpclient_t::endpoint_t> ret;
@@ -182,6 +218,15 @@ void local_alsa_listener_t::connect_to_remote_server(
 
   rtpclient->local_base_port_str = local_udp_port;
   this->rtpclient = rtpclient;
+  // N4: an unannounced peer that says goodbye is gone; the owner removes this
+  // listener (later, not inside the client's own event).
+  goodbye_connection = rtpclient->peer.status_change_event.connect(
+      [this](rtpmidid::rtppeer_t::status_e status) {
+        if (status ==
+                rtpmidid::rtppeer_t::status_e::DISCONNECTED_PEER_DISCONNECTED &&
+            unannounced && on_goodbye_while_unannounced)
+          on_goodbye_while_unannounced();
+      });
   rtpclient->add_server_addresses(client_endpoints());
 }
 
