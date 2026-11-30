@@ -94,6 +94,15 @@ find_listener(rtpmididns::midirouter_t &router, const std::string &name) {
   return found;
 }
 
+// The router and its peers hold each other (AC4): a test that ends without
+// clearing them leaves its clients running on the shared poller, where they
+// would meet the next test's servers and events.
+static void forget_peers(rtpmididns::rtpmidi_remote_handler_t &handler,
+                         rtpmididns::midirouter_t &router) {
+  handler.peers.clear();
+  router.clear();
+}
+
 static rtpmidid::io_bytes_managed invitation(const char *token,
                                              const char *ssrc) {
   return hex_to_bin(std::string("FF FF 'IN' 0000 0002 ") + token + " " + ssrc +
@@ -336,6 +345,7 @@ void a_live_client_is_handed_the_new_endpoint() {
   mdns.discover_event("svc", "127.0.0.1", std::to_string(first.port()), 2);
   mdns.remove_event("svc", "127.0.0.1", std::to_string(first.port()), 2);
   ASSERT_TRUE(find_listener(*router, "svc") == nullptr);
+  forget_peers(handler, *router);
 }
 
 // ---------------------------------------------------------------------- N4
@@ -376,6 +386,7 @@ void a_remove_with_a_session_up_keeps_it() {
   ASSERT_EQUAL(count_peers<rtpmididns::local_alsa_listener_t>(*router), 1);
   ASSERT_EQUAL(handler.peers.size(), size_t(1));
   ASSERT_TRUE(client->peer.is_connected());
+  forget_peers(handler, *router);
 }
 
 // An unannounced listener whose peer says goodbye goes (after the event that
@@ -410,6 +421,7 @@ void an_unannounced_listener_goes_with_its_peers_goodbye() {
   ASSERT_TRUE(find_listener(*router, "idle") != nullptr);
   mdns.remove_event("idle", "127.0.0.1", "9", 2);
   ASSERT_TRUE(find_listener(*router, "idle") == nullptr);
+  forget_peers(handler, *router);
 }
 
 // A listener also given by hand ([connect_to] of the same name, as test2's
@@ -435,6 +447,93 @@ void a_listener_given_by_hand_outlives_a_remove() {
   ASSERT_TRUE(find_listener(*router, "ctl") == listener);
   ASSERT_EQUAL(listener->endpoints.size(), size_t(1));
   ASSERT_EQUAL(listener->endpoints[0].interface, -1);
+  forget_peers(handler, *router);
+}
+
+// ---------------------------------------------------------------------- N5
+
+// A server killed or restarted sends no goodbye: its sessions are forgotten
+// without a BY (rtpserver_t's destructor says goodbye only to connected ones).
+static void kill_without_goodbye(std::unique_ptr<rtpmidid::rtpserver_t> &server) {
+  for (auto &session : server->peers)
+    if (session.peer)
+      session.peer->status = rtpmidid::rtppeer_t::NOT_CONNECTED;
+  server.reset();
+}
+
+// A REMOVE that N4 keeps checks the session at once: a server that restarted
+// (a new process on the same port, which knows no such session) loses it a
+// tick later and the client opens one with the new process; it does not wait
+// for ten unanswered clock syncs.
+void a_remove_checks_the_session_and_a_restarted_server_gets_a_new_one() {
+  auto aseq = open_aseq("rtpm-test-n5-remove");
+  if (!aseq)
+    return;
+  discovery_without_avahi();
+  auto router = std::make_shared<rtpmididns::midirouter_t>();
+  rtpmididns::rtpmidi_remote_handler_t handler(router, aseq);
+  auto &mdns = *rtpmididns::mdns;
+  auto server = std::make_unique<rtpmidid::rtpserver_t>("server", "0");
+  const auto port = std::to_string(server->port());
+
+  mdns.discover_event("svc", "127.0.0.1", port, 2);
+  auto *listener = find_listener(*router, "svc");
+  ASSERT_TRUE(listener != nullptr);
+  listener->connect_to_remote_server("svc-local");
+  auto client = listener->rtpclient.lock();
+  ASSERT_TRUE(client != nullptr);
+  client->tick = 100ms;
+  run_for(300ms);
+  ASSERT_TRUE(client->peer.is_connected());
+
+  kill_without_goodbye(server);
+  rtpmidid::rtpserver_t restarted("server", port);
+  mdns.remove_event("svc", "127.0.0.1", port, 2);
+  ASSERT_TRUE(listener->unannounced);
+  run_for(700ms);
+  ASSERT_EQUAL(restarted.peers.size(), size_t(1)); // a session with the new one
+  ASSERT_TRUE(client->peer.is_connected());
+  ASSERT_TRUE(find_listener(*router, "svc") == listener);
+  forget_peers(handler, *router);
+}
+
+// A service announced again is checked too; a server that is still there
+// answers and keeps its session (no new one is opened).
+void an_announce_again_checks_the_session() {
+  auto aseq = open_aseq("rtpm-test-n5-announce");
+  if (!aseq)
+    return;
+  discovery_without_avahi();
+  auto router = std::make_shared<rtpmididns::midirouter_t>();
+  rtpmididns::rtpmidi_remote_handler_t handler(router, aseq);
+  auto &mdns = *rtpmididns::mdns;
+  auto server = std::make_unique<rtpmidid::rtpserver_t>("server", "0");
+  const auto port = std::to_string(server->port());
+
+  mdns.discover_event("svc", "127.0.0.1", port, 2);
+  auto *listener = find_listener(*router, "svc");
+  ASSERT_TRUE(listener != nullptr);
+  listener->connect_to_remote_server("svc-local");
+  auto client = listener->rtpclient.lock();
+  ASSERT_TRUE(client != nullptr);
+  client->tick = 100ms;
+  run_for(300ms);
+  ASSERT_TRUE(client->peer.is_connected());
+
+  mdns.remove_event("svc", "127.0.0.1", port, 2); // checked: it answers
+  run_for(700ms);
+  ASSERT_TRUE(client->peer.is_connected());
+  ASSERT_EQUAL(server->peers.size(), size_t(1));
+  ASSERT_FALSE(client->quick_check);
+
+  kill_without_goodbye(server);
+  rtpmidid::rtpserver_t restarted("server", port);
+  mdns.discover_event("svc", "127.0.0.1", port, 2);
+  ASSERT_FALSE(listener->unannounced);
+  run_for(700ms);
+  ASSERT_EQUAL(restarted.peers.size(), size_t(1));
+  ASSERT_TRUE(client->peer.is_connected());
+  forget_peers(handler, *router);
 }
 
 int main(int argc, char **argv) {
@@ -450,6 +549,8 @@ int main(int argc, char **argv) {
       TEST(a_remove_with_a_session_up_keeps_it),
       TEST(an_unannounced_listener_goes_with_its_peers_goodbye),
       TEST(a_listener_given_by_hand_outlives_a_remove),
+      TEST(a_remove_checks_the_session_and_a_restarted_server_gets_a_new_one),
+      TEST(an_announce_again_checks_the_session),
   };
 
   testcase.run(argc, argv);
