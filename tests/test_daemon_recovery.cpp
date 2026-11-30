@@ -338,6 +338,105 @@ void a_live_client_is_handed_the_new_endpoint() {
   ASSERT_TRUE(find_listener(*router, "svc") == nullptr);
 }
 
+// ---------------------------------------------------------------------- N4
+
+// avahi reports REMOVE when a service's record expires on this box (its
+// refresh queries were lost while the network was away): a session that is up
+// is not ended by it. The listener keeps its endpoint, unannounced; a NEW for
+// it makes it announced again, on the same listener.
+void a_remove_with_a_session_up_keeps_it() {
+  auto aseq = open_aseq("rtpm-test-n4-keep");
+  if (!aseq)
+    return;
+  discovery_without_avahi();
+  auto router = std::make_shared<rtpmididns::midirouter_t>();
+  rtpmididns::rtpmidi_remote_handler_t handler(router, aseq);
+  auto &mdns = *rtpmididns::mdns;
+  rtpmidid::rtpserver_t server("server", "0");
+  const auto port = std::to_string(server.port());
+
+  mdns.discover_event("svc", "127.0.0.1", port, 2);
+  auto *listener = find_listener(*router, "svc");
+  ASSERT_TRUE(listener != nullptr);
+  listener->connect_to_remote_server("svc-local");
+  auto client = listener->rtpclient.lock();
+  ASSERT_TRUE(client != nullptr);
+  run_for(300ms);
+  ASSERT_TRUE(client->peer.is_connected());
+
+  mdns.remove_event("svc", "127.0.0.1", port, 2);
+  ASSERT_TRUE(find_listener(*router, "svc") == listener);
+  ASSERT_TRUE(listener->unannounced);
+  ASSERT_EQUAL(listener->endpoints.size(), size_t(1));
+  run_for(300ms);
+  ASSERT_TRUE(client->peer.is_connected()); // the session goes on
+
+  mdns.discover_event("svc", "127.0.0.1", port, 2);
+  ASSERT_FALSE(listener->unannounced);
+  ASSERT_EQUAL(count_peers<rtpmididns::local_alsa_listener_t>(*router), 1);
+  ASSERT_EQUAL(handler.peers.size(), size_t(1));
+  ASSERT_TRUE(client->peer.is_connected());
+}
+
+// An unannounced listener whose peer says goodbye goes (after the event that
+// told it); a REMOVE with no session up removes the listener as before.
+void an_unannounced_listener_goes_with_its_peers_goodbye() {
+  auto aseq = open_aseq("rtpm-test-n4-bye");
+  if (!aseq)
+    return;
+  discovery_without_avahi();
+  auto router = std::make_shared<rtpmididns::midirouter_t>();
+  rtpmididns::rtpmidi_remote_handler_t handler(router, aseq);
+  auto &mdns = *rtpmididns::mdns;
+  auto server = std::make_unique<rtpmidid::rtpserver_t>("server", "0");
+  const auto port = std::to_string(server->port());
+
+  mdns.discover_event("svc", "127.0.0.1", port, 2);
+  auto *listener = find_listener(*router, "svc");
+  ASSERT_TRUE(listener != nullptr);
+  listener->connect_to_remote_server("svc-local");
+  run_for(300ms);
+  ASSERT_TRUE(listener->session_up());
+  mdns.remove_event("svc", "127.0.0.1", port, 2);
+  ASSERT_TRUE(listener->unannounced);
+
+  server.reset(); // its sessions say goodbye
+  run_for(300ms);
+  ASSERT_TRUE(find_listener(*router, "svc") == nullptr);
+  ASSERT_EQUAL(handler.peers.size(), size_t(0));
+
+  // no session: a REMOVE removes it
+  mdns.discover_event("idle", "127.0.0.1", "9", 2);
+  ASSERT_TRUE(find_listener(*router, "idle") != nullptr);
+  mdns.remove_event("idle", "127.0.0.1", "9", 2);
+  ASSERT_TRUE(find_listener(*router, "idle") == nullptr);
+}
+
+// A listener also given by hand ([connect_to] of the same name, as test2's
+// `controller`) is not removed by a REMOVE: only its discovered endpoint goes.
+void a_listener_given_by_hand_outlives_a_remove() {
+  auto aseq = open_aseq("rtpm-test-n4-hand");
+  if (!aseq)
+    return;
+  discovery_without_avahi();
+  auto router = std::make_shared<rtpmididns::midirouter_t>();
+  rtpmididns::rtpmidi_remote_handler_t handler(router, aseq);
+  auto &mdns = *rtpmididns::mdns;
+
+  auto peer = rtpmididns::make_local_alsa_listener(router, "ctl", "127.0.0.1",
+                                                   "9", aseq, "0", -1);
+  ASSERT_TRUE(router->add_peer(peer) != rtpmididns::MIDIPEER_ID_INVALID);
+  mdns.discover_event("ctl", "127.0.0.1", "9", 2);
+  auto *listener = find_listener(*router, "ctl");
+  ASSERT_TRUE(listener != nullptr);
+  ASSERT_EQUAL(listener->endpoints.size(), size_t(2));
+
+  mdns.remove_event("ctl", "127.0.0.1", "9", 2);
+  ASSERT_TRUE(find_listener(*router, "ctl") == listener);
+  ASSERT_EQUAL(listener->endpoints.size(), size_t(1));
+  ASSERT_EQUAL(listener->endpoints[0].interface, -1);
+}
+
 int main(int argc, char **argv) {
   test_case_t testcase{
       TEST(create_port_reports_a_failure_as_a_negative_number),
@@ -348,6 +447,9 @@ int main(int argc, char **argv) {
       TEST(a_second_connected_makes_no_port),
       TEST(a_moved_service_keeps_one_endpoint_per_interface),
       TEST(a_live_client_is_handed_the_new_endpoint),
+      TEST(a_remove_with_a_session_up_keeps_it),
+      TEST(an_unannounced_listener_goes_with_its_peers_goodbye),
+      TEST(a_listener_given_by_hand_outlives_a_remove),
   };
 
   testcase.run(argc, argv);
