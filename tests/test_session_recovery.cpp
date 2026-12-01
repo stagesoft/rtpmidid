@@ -1904,6 +1904,136 @@ void a_server_that_cannot_bind_says_so() {
   ASSERT_EQUAL(server.midi.get_address().port(), server.port() + 1);
 }
 
+// Code review R1 (V5): clock sync runs on the MIDI port, so a MIDI-only
+// session can complete it. That must not lift its 5 s deadline: the server
+// sends no MIDI to an incomplete session, and its client would hear nothing,
+// answered for good.
+void a_midi_only_session_that_keeps_its_clock_sync_still_goes_after_5_s() {
+  rtpmidid::rtpserver_t server("server", "0");
+  wire_session_t node("127.0.0.1", server.port(), 0x00123500, 0x00BEEF01);
+  node.invite(rtppeer_t::MIDI_PORT);
+  run_for(100ms);
+  log_server_peers("MIDI invitation only", server);
+  ASSERT_EQUAL(server.peers.size(), size_t(1));
+
+  auto ck2 = ck0_packet(node.ssrc, 1);
+  ck2[8] = 2; // the third packet of an exchange: the server's clock-sync event
+  bool gone = false;
+  for (int i = 0; i < 16 && !gone; i++) { // 8 s, a full exchange each 500 ms
+    node.ck0();
+    run_for(50ms);
+    node.send(rtppeer_t::MIDI_PORT, ck2);
+    gone = run_until([&] { return server.peers.empty(); }, 450ms);
+  }
+  log_server_peers("after 8 s of clock sync", server);
+  ASSERT_TRUE(gone);
+}
+
+// The server's MIDI, as a fake server sends it to its client.
+static void send_note_from(fake_server_t &server, uint16_t &seq) {
+  std::vector<uint8_t> packet{0x80, 0x61, uint8_t(seq >> 8), uint8_t(seq)};
+  seq++;
+  put32(packet, 0);      // timestamp
+  put32(packet, 0xBEEF); // the server's SSRC (fake_server_t answers with it)
+  packet.insert(packet.end(), {0x03, 0x90, 0x3C, 0x7F});
+  server.midi.sendto(rtpmidid::packet_t(packet.data(), packet.size()),
+                     server.midi_from);
+}
+
+// Code review R2 (N5, D10): MIDI that arrives during a check postpones its
+// verdict while it keeps coming, no longer: after it stops, the verdict
+// comes within D10's window.
+void midi_during_a_check_postpones_its_verdict_only_while_it_comes() {
+  fake_server_t server;
+  rtpclient_t node("node");
+  fast_timeouts(node);
+  node.midi_postpones_verdict = 2000ms;
+  connect_to_fake(node, server);
+  server.ignore_ck_requests = INT_MAX;
+
+  int downs = 0;
+  auto on_status = node.peer.status_change_event.connect(
+      [&](rtppeer_t::status_e status) {
+        if (rtppeer_t::is_disconnected(status))
+          downs++;
+      });
+  bool send = true;
+  uint16_t seq = 0;
+  rtpmidid::poller_t::timer_t note_timer;
+  std::function<void()> arm = [&] {
+    note_timer = rtpmidid::poller.add_timer_event(200ms, [&] {
+      if (send)
+        send_note_from(server, seq);
+      arm();
+    });
+  };
+  arm();
+  node.check_session();
+  run_for(3000ms);
+  INFO("a check unanswered for 3 s with MIDI arriving: sessions ended {}",
+       downs);
+  ASSERT_EQUAL(downs, 0);
+
+  send = false;
+  const bool ended = run_until([&] { return downs > 0; }, 5000ms);
+  INFO("MIDI stopped: the check's verdict within 5 s: {}", ended);
+  note_timer.disable();
+  ASSERT_TRUE(ended);
+}
+
+// Code review R5 (N5): the check's single try, its reply queued while the
+// loop was stalled past the tick. The late tick must not judge before the
+// sockets are read.
+void a_check_reply_queued_behind_an_expired_timer_keeps_the_session() {
+  fake_server_t server;
+  rtpclient_t node("node");
+  fast_timeouts(node);
+  connect_to_fake(node, server);
+  server.ignore_ck_requests = INT_MAX; // only the reply below answers
+
+  send_tap_t sent(node);
+  node.check_session();
+  ASSERT_GTE(sent.ck0_sent, 1);
+  server.send_ck_reply(sent.last_ck0); // queued at the client now
+  const int invitations = server.control_invitations;
+
+  std::this_thread::sleep_for(2000ms); // the loop does not turn
+
+  const bool stayed = stays_up(node, 1500ms);
+  INFO("after the stall: stayed up={} goodbyes={} new control INs={}", stayed,
+       server.goodbyes, server.control_invitations - invitations);
+  ASSERT_EQUAL(server.goodbyes, 0);
+  ASSERT_EQUAL(server.control_invitations, invitations);
+  ASSERT_TRUE(stayed);
+}
+
+// Code review R4 (C6): an endpoint replaced while its attempt is running is
+// invited no more; the attempt ends at its next tick and the new endpoint
+// follows.
+void an_endpoint_replaced_during_its_attempt_is_left_at_the_next_tick() {
+  fake_server_t old_server;
+  old_server.name = "old";
+  old_server.ignore_invitations = INT_MAX;
+  fake_server_t new_server;
+  new_server.name = "new";
+  rtpclient_t node("node");
+  fast_timeouts(node);
+  node.add_server_address("127.0.0.1", std::to_string(old_server.port()));
+  ASSERT_TRUE(
+      run_until([&] { return old_server.control_invitations >= 2; }, 3000ms));
+
+  node.replace_server_addresses(
+      {{"127.0.0.1", std::to_string(new_server.port())}});
+  const int old_invitations = old_server.control_invitations;
+  const bool moved = run_until(
+      [&] { return is_up(node) && node.peer.remote_name == "new"; }, 4000ms);
+  INFO("up on the new endpoint within 4 s: {}; invitations to the old one "
+       "after the replacement: {}",
+       moved, old_server.control_invitations - old_invitations);
+  ASSERT_TRUE(moved);
+  ASSERT_TRUE(old_server.control_invitations - old_invitations <= 1);
+}
+
 int main(int argc, char **argv) {
   if (soak_seconds() > 0) {
     test_case_t soaks{
@@ -1957,6 +2087,11 @@ int main(int argc, char **argv) {
       TEST(midi_from_the_server_postpones_the_clock_sync_verdict),
       TEST(each_attempt_has_a_new_ssrc),
       TEST(a_server_that_cannot_bind_says_so),
+      // code review (step 7)
+      TEST(a_midi_only_session_that_keeps_its_clock_sync_still_goes_after_5_s),
+      TEST(midi_during_a_check_postpones_its_verdict_only_while_it_comes),
+      TEST(a_check_reply_queued_behind_an_expired_timer_keeps_the_session),
+      TEST(an_endpoint_replaced_during_its_attempt_is_left_at_the_next_tick),
   };
 
   testcase.run(argc, argv);

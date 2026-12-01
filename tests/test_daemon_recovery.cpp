@@ -536,6 +536,41 @@ void an_announce_again_checks_the_session() {
   forget_peers(handler, *router);
 }
 
+// Code review R3 (N3): one server address seen on two interfaces is two
+// entries. avahi's REMOVE on one leaves the other, and each says its own
+// interface. R9: a control-socket removal that matches nothing says nothing
+// (it used to say interface -1, which matched the endpoints given by hand).
+// No sequencer needed.
+void a_remove_on_one_interface_leaves_the_same_address_on_another() {
+  discovery_without_avahi();
+  auto &mdns = *rtpmididns::mdns;
+  mdns.remote_announcements.clear();
+  std::vector<int> removed;
+  auto on_remove = mdns.remove_event.connect(
+      [&](const std::string &, const std::string &, const std::string &,
+          int interface) { removed.push_back(interface); });
+
+  mdns.discovered_remote({"svc", "10.0.0.2", 5004, 2});
+  mdns.discovered_remote({"svc", "10.0.0.2", 5004, 3});
+  ASSERT_EQUAL(mdns.remote_announcements.size(), size_t(2));
+
+  mdns.removed_remote("svc", 2);
+  INFO("after the REMOVE on interface 2: events {}, entries {}",
+       removed.size(), mdns.remote_announcements.size());
+  ASSERT_EQUAL(removed.size(), size_t(1));
+  ASSERT_EQUAL(removed[0], 2);
+  ASSERT_EQUAL(mdns.remote_announcements.size(), size_t(1));
+  ASSERT_EQUAL(mdns.remote_announcements[0].interface, 3);
+
+  mdns.removed_remote("svc", 3);
+  ASSERT_EQUAL(removed.size(), size_t(2));
+  ASSERT_EQUAL(removed[1], 3);
+  ASSERT_TRUE(mdns.remote_announcements.empty());
+
+  mdns.remove_announcement("svc", "10.0.0.9", 5004); // nothing matches
+  ASSERT_EQUAL(removed.size(), size_t(2));
+}
+
 int main(int argc, char **argv) {
   test_case_t testcase{
       TEST(create_port_reports_a_failure_as_a_negative_number),
@@ -551,6 +586,7 @@ int main(int argc, char **argv) {
       TEST(a_listener_given_by_hand_outlives_a_remove),
       TEST(a_remove_checks_the_session_and_a_restarted_server_gets_a_new_one),
       TEST(an_announce_again_checks_the_session),
+      TEST(a_remove_on_one_interface_leaves_the_same_address_on_another),
   };
 
   testcase.run(argc, argv);
