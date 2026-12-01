@@ -88,8 +88,12 @@ void rtpserverpeer_t::setup_connections() {
     });
   });
 
-  ck_event_connection =
-      peer->ck_event.connect([this](float) { rearm_ck_timeout(); });
+  // V4 only for a complete session: clock sync runs on the MIDI port, so a
+  // MIDI-only session answers it too, and must keep its 5 s deadline (V5).
+  ck_event_connection = peer->ck_event.connect([this](float) {
+    if (peer->status == rtppeer_t::status_e::CONNECTED)
+      rearm_ck_timeout();
+  });
 }
 
 rtpserverpeer_t::~rtpserverpeer_t() {

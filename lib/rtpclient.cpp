@@ -345,6 +345,13 @@ void rtpclient_t::state_connect_control() {
 void rtpclient_t::start_control_attempt() {
   timer.disable();
   quick_check = false; // N5: a check belongs to the session it was asked for
+  // C6: the endpoint may have been replaced while this start waited its tick.
+  if (!endpoint_known(resolve_next_dns_endpoint)) {
+    DEBUG("Endpoint {}:{} was replaced before its attempt, skipping it",
+          resolve_next_dns_endpoint.hostname, resolve_next_dns_endpoint.port);
+    handle_event(ConnectFailed);
+    return;
+  }
 
   // Defensive: if a previous cycle (CK-timeout reconnect, etc.) left either
   // peer bound, close them before re-allocating. Without this, the kernel
@@ -470,6 +477,14 @@ void rtpclient_t::send_invitation(rtppeer_t::port_e port) {
 void rtpclient_t::on_control_tick() {
   if (state != ConnectControl)
     return;
+  // C6: an endpoint replaced during its attempt is invited no more; the next
+  // endpoint gets the next tick (C8).
+  if (!endpoint_known(resolve_next_dns_endpoint)) {
+    attempt_failed(FMT::format("{}:{} was replaced",
+                               resolve_next_dns_endpoint.hostname,
+                               resolve_next_dns_endpoint.port));
+    return;
+  }
   if (tries < control_tries) {
     send_invitation(rtppeer_t::CONTROL_PORT);
     return;
@@ -519,6 +534,12 @@ void rtpclient_t::state_connect_midi() {
 void rtpclient_t::on_midi_tick() {
   if (state != ConnectMidi)
     return;
+  if (!endpoint_known(resolve_next_dns_endpoint)) { // C6, as on_control_tick
+    attempt_failed(FMT::format("{}:{} was replaced",
+                               resolve_next_dns_endpoint.hostname,
+                               resolve_next_dns_endpoint.port));
+    return;
+  }
   if (tries < midi_tries) {
     send_invitation(rtppeer_t::MIDI_PORT);
     return;
@@ -599,12 +620,22 @@ void rtpclient_t::on_ck_tick() {
     send_ck0_try();
     return;
   }
+  // N5: a check's single try is judged only by a tick that ran on time. A late
+  // one ran before the loop read its sockets (an overdue timer goes first), so
+  // the reply may be queued there: one more try, and the next tick judges.
+  if (quick_check && steady::now() - last_try > tick + tick / 2) {
+    DEBUG("Session check: the tick ran late, one more try");
+    send_ck0_try();
+    return;
+  }
   // D10: MIDI from the server's SSRC lately: the server still has the session,
   // only the replies are lost. The verdict waits, the tries go on. For a check
-  // (N5) only MIDI sent since it began counts: a server that has just
-  // restarted was sending until it stopped.
-  const auto midi_since = quick_check ? quick_check_at
-                                      : steady::now() - midi_postpones_verdict;
+  // (N5) only MIDI sent since it began counts (a server that has just
+  // restarted was sending until it stopped), and no older than the window, as
+  // for any exchange: one packet must not hold the verdict for good.
+  auto midi_since = steady::now() - midi_postpones_verdict;
+  if (quick_check && quick_check_at > midi_since)
+    midi_since = quick_check_at;
   if (peer.last_midi_at != steady::time_point{} &&
       peer.last_midi_at > midi_since) {
     DEBUG("Clock sync unanswered after {} tries, but MIDI keeps coming: "

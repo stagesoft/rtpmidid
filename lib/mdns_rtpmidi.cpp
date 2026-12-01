@@ -720,17 +720,24 @@ void rtpmidid::mdns_rtpmidi_t::discovered_remote(
                  remote.interface);
 }
 
+// N3: avahi's REMOVE is for one (service, interface); the same address and
+// port seen on another interface is another entry and stays.
 void rtpmidid::mdns_rtpmidi_t::removed_remote(const std::string &name,
                                               int interface) {
-  // We copy as remove modifies the original
-  auto remote_annoucements_copy{this->remote_announcements};
-  for (auto remote : remote_annoucements_copy) {
-    if (remote.name == name && remote.interface == interface) {
-      remove_announcement(name, remote.address, remote.port);
-    }
+  for (auto I = remote_announcements.begin(); I != remote_announcements.end();
+       ++I) {
+    if (I->name != name || I->interface != interface)
+      continue;
+    const auto removed = *I;
+    remote_announcements.erase(I);
+    remove_event(removed.name, removed.address, std::to_string(removed.port),
+                 removed.interface);
+    return;
   }
 }
 
+// The control socket's removal: every interface with that address and port,
+// one event each; nothing matched, no event.
 void rtpmidid::mdns_rtpmidi_t::remove_announcement(const std::string &name,
                                                    const std::string &address,
                                                    int port) {
@@ -738,11 +745,11 @@ void rtpmidid::mdns_rtpmidi_t::remove_announcement(const std::string &name,
     unannounce_rtpmidi(name, port);
     return;
   }
-  int interface = -1;
+  std::vector<int> interfaces;
   for (auto &remote : remote_announcements)
     if (remote.name == name && remote.address == address &&
         remote.port == port)
-      interface = remote.interface;
+      interfaces.push_back(remote.interface);
   remote_announcements.erase(
       std::remove_if(remote_announcements.begin(), remote_announcements.end(),
                      [&](const remote_announcement_t &t) {
@@ -750,5 +757,6 @@ void rtpmidid::mdns_rtpmidi_t::remove_announcement(const std::string &name,
                               port == t.port;
                      }),
       remote_announcements.end());
-  remove_event(name, address, std::to_string(port), interface);
+  for (int interface : interfaces)
+    remove_event(name, address, std::to_string(port), interface);
 }

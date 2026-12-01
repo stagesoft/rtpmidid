@@ -164,6 +164,10 @@ void rtpmidi_remote_handler_t::remove_peer(const std::string &name,
                                            int interface) {
   DEBUG("Remove peer: name=\"{}\" address={}:{} interface={}", name, address,
         port, interface);
+  // A discovered endpoint has its interface; -1 would match only the
+  // endpoints given by hand, which discovery never removes (N4).
+  if (interface < 0)
+    return;
   for (auto I = peers.begin(); I != peers.end(); ++I) {
     if (I->name != name)
       continue;

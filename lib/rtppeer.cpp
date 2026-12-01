@@ -59,6 +59,7 @@ void rtppeer_t::reset() {
   remote_ssrc = 0;
   initiator_id = 0;
   waiting_ck = false;
+  last_midi_at = {}; // D10 counts only the MIDI of the session being judged
 }
 
 void rtppeer_t::drop(status_e reason) {
