@@ -91,10 +91,12 @@ void rtpmidi_remote_handler_t::discover_peer(const std::string &name,
     auto *waiter = dynamic_cast<local_alsa_listener_t *>(peer.alsawaiter.get());
     // an unannounced one may have lost this interface's endpoint to an
     // earlier REMOVE (seen on two interfaces): the same server is matched by
-    // its address and port on any interface
+    // its address and port on any interface; and a listener whose name moved
+    // elsewhere (N3) while its session stayed here serves this endpoint still
     if (waiter && (waiter->has_discovered(address, port, interface) ||
                    (waiter->unannounced &&
-                    waiter->has_discovered_anywhere(address, port))))
+                    waiter->has_discovered_anywhere(address, port)) ||
+                   waiter->session_at(address, port)))
       holder = &peer;
   }
   if (holder) {

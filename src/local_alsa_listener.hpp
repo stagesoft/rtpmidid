@@ -112,6 +112,9 @@ public:
   // the same, on any interface
   bool has_discovered_anywhere(const std::string &hostname,
                                const std::string &port) const;
+  // its session is up with this address and port (the endpoint it reached,
+  // which N3 may have replaced in `endpoints` meanwhile)
+  bool session_at(const std::string &hostname, const std::string &port) const;
   // N4: its client has a session up (connected, clock sync answered)
   bool session_up() const;
   void mark_unannounced(int interface);

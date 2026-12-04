@@ -204,6 +204,14 @@ bool local_alsa_listener_t::has_discovered_anywhere(
   return false;
 }
 
+bool local_alsa_listener_t::session_at(const std::string &hostname,
+                                       const std::string &port) const {
+  auto client = rtpclient.lock();
+  return client && client->peer.is_connected() &&
+         client->resolve_next_dns_endpoint.hostname == hostname &&
+         client->resolve_next_dns_endpoint.port == port;
+}
+
 void local_alsa_listener_t::arm_retention() {
   if (retention_armed)
     return;
