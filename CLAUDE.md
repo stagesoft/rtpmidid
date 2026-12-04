@@ -46,8 +46,10 @@ the release that carries this branch the rules are as follows. Spec and decision
   **N6 (Spec rev 8):** one discovered endpoint (address, port, interface) is served by one listener. avahi renames a
   service whose name another host also announces (`X` → `X #1`): the listener that serves the endpoint takes the new
   name and keeps its session, whatever the order of REMOVE and NEW (its ALSA port keeps the name it was made with; a
-  `[connect_to]` listener keeps its configured name). A name announced at an endpoint another listener serves is not
-  moved onto it. An unannounced listener with no session goes after **30 min** unless the session or its service
+  `[connect_to]` listener keeps its configured name). A listener serves the endpoint of its live session too, even after
+  its name moved to another host (`X` taken elsewhere before `X #1` is heard): it takes the new name there, and its
+  endpoints at the other host get a listener of their own under the old name. A name announced at an endpoint another
+  listener serves is not moved onto it. An unannounced listener with no session goes after **30 min** unless the session or its service
   comes back. Before this (test2, 2026-12-04) a rename gave two sessions to one export: every MTC quarter frame twice.
 
 **Journal lines** (grep these on a node or the controller):
@@ -63,6 +65,7 @@ Service no longer announced: <name>; session kept at <addr>:<port>
 Service announced again: <name> (<addr>:<port> on interface <i>)
 Service renamed: "<old>" -> "<new>" (…); its listener, session and ALSA port (still named "<old>") kept
 Service "<name>" now at <addr>:<port> on interface <i>, which "<other>" already serves: not served twice; …
+Service "<old>" at <addr>:<port> on interface <i> is another export than the session of "<new>" at …: it gets a listener of its own
 No session with <name>, which is not announced: it goes in 1800 s unless the session or its service comes back
 Remove remote peer <name> / midipeer <n>: not announced and no session for its retention time   (or: … and it said goodbye)
 ```
