@@ -982,6 +982,24 @@ void an_exhausted_clock_sync_ends_the_session_and_the_next_invitation_has_a_new_
   ASSERT_NOT_EQUAL(tokens[1], tokens[0]);
 }
 
+// C7's lines about an absent session name the server: its name is kept when
+// the peer forgets it at the session's end (logs showed "Still no session: ?",
+// test2 2026-12-04).
+void the_lines_of_an_absent_session_name_the_server() {
+  fake_server_t server;
+  server.ignore_ck_requests = INT_MAX;
+
+  rtpclient_t node("node");
+  fast_timeouts(node);
+  node.add_server_address("127.0.0.1", std::to_string(server.port()));
+  ASSERT_TRUE(run_until([&] { return is_up(node); }, 2000ms));
+  ASSERT_TRUE(node.peer_label().rfind("fake server (", 0) == 0);
+  ASSERT_TRUE(run_until([&] { return !is_up(node); }, 20000ms));
+  INFO("label with the session down: {}", node.peer_label());
+  ASSERT_TRUE(node.peer.remote_name.empty());
+  ASSERT_TRUE(node.peer_label().rfind("fake server (", 0) == 0);
+}
+
 // The SSRC a client sends uses all 32 bits: sixteen clients, and at least one
 // SSRC above 0xFFFF (with 32 random bits, all sixteen below it has a chance of
 // 2^-256). None is 0.
@@ -2064,6 +2082,7 @@ int main(int argc, char **argv) {
       TEST(a_late_ck_reply_during_a_handshake_changes_nothing),
       TEST(
           an_exhausted_clock_sync_ends_the_session_and_the_next_invitation_has_a_new_token),
+      TEST(the_lines_of_an_absent_session_name_the_server),
       TEST(the_client_ssrc_is_not_limited_to_16_bits),
       // the server
       TEST(a_repeated_invitation_does_not_connect_again),
