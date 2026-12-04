@@ -43,6 +43,12 @@ the release that carries this branch the rules are as follows. Spec and decision
   with its peer's goodbye. **N5:** when a kept service is removed or announced again its session is checked at once: a
   live server answers in milliseconds; a restarted one (a restart sends no goodbye) loses the session in about 1 s and
   the client reconnects to the new process. A peer also listed in `[connect_to]` is never removed by discovery.
+  **N6 (Spec rev 8):** one discovered endpoint (address, port, interface) is served by one listener. avahi renames a
+  service whose name another host also announces (`X` → `X #1`): the listener that serves the endpoint takes the new
+  name and keeps its session, whatever the order of REMOVE and NEW (its ALSA port keeps the name it was made with; a
+  `[connect_to]` listener keeps its configured name). A name announced at an endpoint another listener serves is not
+  moved onto it. An unannounced listener with no session goes after **30 min** unless the session or its service
+  comes back. Before this (test2, 2026-12-04) a rename gave two sessions to one export: every MTC quarter frame twice.
 
 **Journal lines** (grep these on a node or the controller):
 
@@ -55,6 +61,10 @@ Session expired: …, no clock sync for 60 s                             (server
 Incomplete session removed after 5 s: …                                (server)
 Service no longer announced: <name>; session kept at <addr>:<port>
 Service announced again: <name> (<addr>:<port> on interface <i>)
+Service renamed: "<old>" -> "<new>" (…); its listener, session and ALSA port (still named "<old>") kept
+Service "<name>" now at <addr>:<port> on interface <i>, which "<other>" already serves: not served twice; …
+No session with <name>, which is not announced: it goes in 1800 s unless the session or its service comes back
+Remove remote peer <name> / midipeer <n>: not announced and no session for its retention time   (or: … and it said goodbye)
 ```
 
 **Measured** on test2 (controller + node01, real MTC, test builds `.3`/`.4`, 2026-11-30/12-01) and test3: MTC back 0.07–0.31 s after a
@@ -64,12 +74,13 @@ node restart, kill and avahi restart no silence; the controller's ALSA ports unc
 idle (test3). Mixed versions work both ways; an old controller keeps its own port leak until upgraded. Evidence:
 `cuems-RELATIONS/baselines/1amfwm7fgu7-session-recovery/README.md`.
 
-**Not proven on a rig:** two client hosts against one server, and one service seen on two real interfaces of a client
-(unit tests only; AC19/AC23 wait for a second node on test2).
+**Two client hosts** against one server are proven on test2 with a second node (AC19, 2026-12-04: a 30 s drop, both
+back 0.008 s after it; one node away 10 min, the other with no gap). **Not proven on a rig:** one service seen on two
+real interfaces of a client (unit tests and a spike only; no test box has two interfaces to its controller, AC23).
 
 **Known limits:**
 - An *unannounced* listener whose port loses its last subscriber, or whose peer's MIDI-port goodbye is lost, keeps one
-  idle ALSA port until its service is announced again (R6/R7).
+  idle ALSA port until its service is announced again (R6/R7), at most 30 min since N6.
 - An old client with one SSRC for life whose MIDI invitation overtakes its control one keeps its older sessions until
   they expire (60 s) (R8).
 - A restart loop can still hit systemd's start limits on `cuems-midiconnector`.
