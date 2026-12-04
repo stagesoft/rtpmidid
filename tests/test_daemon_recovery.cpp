@@ -573,6 +573,18 @@ void a_remove_on_one_interface_leaves_the_same_address_on_another() {
 
 // ------------------------------------------------------- N4, Spec rev 8
 
+// The retention time, shortened for one test and put back however it ends.
+struct short_retention_t {
+  std::chrono::milliseconds saved =
+      rtpmididns::local_alsa_listener_t::unannounced_retention;
+  explicit short_retention_t(std::chrono::milliseconds time) {
+    rtpmididns::local_alsa_listener_t::unannounced_retention = time;
+  }
+  ~short_retention_t() {
+    rtpmididns::local_alsa_listener_t::unannounced_retention = saved;
+  }
+};
+
 // A session to `server` through a discovered listener named `name`, up.
 static rtpmididns::local_alsa_listener_t *
 up_listener(rtpmididns::midirouter_t &router, const char *name,
@@ -647,7 +659,8 @@ void a_rename_heard_first_keeps_one_listener() {
 
 // A name announced again at an endpoint another listener already serves is
 // not moved onto it (test2, 2026-12-04: two sessions to one export, every
-// quarter frame twice): its own endpoint goes, and the listener with it.
+// quarter frame twice): its own endpoint goes, and the listener with it; the
+// serving listener takes the name (code review: the newest name wins).
 void a_name_is_not_moved_onto_an_endpoint_another_listener_serves() {
   auto aseq = open_aseq("rtpm-test-n4-served");
   if (!aseq)
@@ -667,8 +680,8 @@ void a_name_is_not_moved_onto_an_endpoint_another_listener_serves() {
   mdns.discover_event("b", "127.0.0.1", std::to_string(one.port()), 2);
   run_for(300ms);
   ASSERT_EQUAL(count_peers<rtpmididns::local_alsa_listener_t>(*router), 1);
-  ASSERT_TRUE(find_listener(*router, "a") == a);
-  ASSERT_TRUE(find_listener(*router, "b") == nullptr);
+  ASSERT_TRUE(find_listener(*router, "b") == a);
+  ASSERT_TRUE(find_listener(*router, "a") == nullptr);
   ASSERT_EQUAL(one.peers.size(), size_t(1));
   ASSERT_TRUE(a->session_up());
   forget_peers(handler, *router);
@@ -686,9 +699,7 @@ void an_unannounced_listener_with_no_session_goes_after_its_retention() {
   auto router = std::make_shared<rtpmididns::midirouter_t>();
   rtpmididns::rtpmidi_remote_handler_t handler(router, aseq);
   auto &mdns = *rtpmididns::mdns;
-  const auto retention =
-      rtpmididns::local_alsa_listener_t::unannounced_retention;
-  rtpmididns::local_alsa_listener_t::unannounced_retention = 800ms;
+  short_retention_t retention(800ms);
 
   auto gone = std::make_unique<rtpmidid::rtpserver_t>("gone", "0");
   const auto gone_port = std::to_string(gone->port());
@@ -714,7 +725,164 @@ void an_unannounced_listener_with_no_session_goes_after_its_retention() {
   ASSERT_TRUE(find_listener(*router, "back") == listener);
   ASSERT_FALSE(listener->unannounced);
 
-  rtpmididns::local_alsa_listener_t::unannounced_retention = retention;
+  forget_peers(handler, *router);
+}
+
+// Code review (Spec rev 8): a service seen on two interfaces, both REMOVEd
+// (the last one kept, N4), then renamed: the NEW on the interface whose
+// endpoint went first still finds the listener, by its address and port.
+void a_rename_across_two_interfaces_keeps_one_listener() {
+  auto aseq = open_aseq("rtpm-test-n6-two-ifs");
+  if (!aseq)
+    return;
+  discovery_without_avahi();
+  auto router = std::make_shared<rtpmididns::midirouter_t>();
+  rtpmididns::rtpmidi_remote_handler_t handler(router, aseq);
+  auto &mdns = *rtpmididns::mdns;
+  rtpmidid::rtpserver_t server("server", "0");
+  const auto port = std::to_string(server.port());
+
+  auto *listener = up_listener(*router, "svc", server, 1000ms);
+  ASSERT_TRUE(listener != nullptr);
+  mdns.discover_event("svc", "127.0.0.1", port, 3);
+  ASSERT_EQUAL(listener->discovered_endpoints(), size_t(2));
+  mdns.remove_event("svc", "127.0.0.1", port, 2);
+  mdns.remove_event("svc", "127.0.0.1", port, 3);
+  ASSERT_TRUE(listener->unannounced);
+  mdns.discover_event("svc #1", "127.0.0.1", port, 2);
+  mdns.discover_event("svc #1", "127.0.0.1", port, 3);
+  run_for(300ms);
+  ASSERT_EQUAL(count_peers<rtpmididns::local_alsa_listener_t>(*router), 1);
+  ASSERT_TRUE(find_listener(*router, "svc #1") == listener);
+  ASSERT_EQUAL(listener->discovered_endpoints(), size_t(2));
+  ASSERT_EQUAL(server.peers.size(), size_t(1));
+  forget_peers(handler, *router);
+}
+
+// Code review: a listener also given by hand keeps its configured name
+// through a rename, and the events under the new name still reach it.
+void a_listener_given_by_hand_follows_a_rename() {
+  auto aseq = open_aseq("rtpm-test-n6-hand");
+  if (!aseq)
+    return;
+  discovery_without_avahi();
+  auto router = std::make_shared<rtpmididns::midirouter_t>();
+  rtpmididns::rtpmidi_remote_handler_t handler(router, aseq);
+  auto &mdns = *rtpmididns::mdns;
+  rtpmidid::rtpserver_t server("server", "0");
+  const auto port = std::to_string(server.port());
+
+  auto peer = rtpmididns::make_local_alsa_listener(router, "ctl", "127.0.0.1",
+                                                   port, aseq, "0", -1);
+  ASSERT_TRUE(router->add_peer(peer) != rtpmididns::MIDIPEER_ID_INVALID);
+  auto *listener = up_listener(*router, "ctl", server, 1000ms);
+  ASSERT_TRUE(listener != nullptr);
+  mdns.remove_event("ctl", "127.0.0.1", port, 2);
+  ASSERT_TRUE(listener->unannounced);
+  mdns.discover_event("ctl #1", "127.0.0.1", port, 2);
+  ASSERT_FALSE(listener->unannounced);
+  ASSERT_TRUE(find_listener(*router, "ctl") == listener); // its own name
+  ASSERT_EQUAL(count_peers<rtpmididns::local_alsa_listener_t>(*router), 1);
+  mdns.remove_event("ctl #1", "127.0.0.1", port, 2);
+  ASSERT_TRUE(listener->unannounced); // the event under the new name reached it
+  ASSERT_TRUE(listener->session_up());
+  forget_peers(handler, *router);
+}
+
+// Code review: a name heard at an endpoint whose listener is still announced
+// under its old name (NEW "b", then REMOVE "a"): that listener takes "b", so
+// "b" is not lost when "a" goes.
+void a_new_name_heard_before_the_old_ones_remove_is_kept() {
+  auto aseq = open_aseq("rtpm-test-n6-new-first");
+  if (!aseq)
+    return;
+  discovery_without_avahi();
+  auto router = std::make_shared<rtpmididns::midirouter_t>();
+  rtpmididns::rtpmidi_remote_handler_t handler(router, aseq);
+  auto &mdns = *rtpmididns::mdns;
+  rtpmidid::rtpserver_t one("one", "0");
+  rtpmidid::rtpserver_t two("two", "0");
+  const auto one_port = std::to_string(one.port());
+
+  auto *a = up_listener(*router, "a", one, 1000ms);
+  auto *b = up_listener(*router, "b", two, 1000ms);
+  ASSERT_TRUE(a != nullptr && b != nullptr);
+  mdns.discover_event("b", "127.0.0.1", one_port, 2);
+  run_for(300ms);
+  ASSERT_EQUAL(count_peers<rtpmididns::local_alsa_listener_t>(*router), 1);
+  ASSERT_TRUE(find_listener(*router, "b") == a);
+  mdns.remove_event("a", "127.0.0.1", one_port, 2); // the old name: nothing
+  ASSERT_FALSE(a->unannounced);
+  ASSERT_EQUAL(handler.peers.size(), size_t(1));
+  ASSERT_EQUAL(handler.peers[0].name, std::string("b"));
+  ASSERT_TRUE(a->session_up());
+  forget_peers(handler, *router);
+}
+
+// Code review (external): a name whose listener keeps an endpoint on another
+// interface is announced at the endpoint an unannounced listener serves: that
+// listener is announced again (its retention ends), under its own name.
+void an_endpoint_announced_under_a_busy_name_is_announced() {
+  auto aseq = open_aseq("rtpm-test-n6-busy-name");
+  if (!aseq)
+    return;
+  discovery_without_avahi();
+  auto router = std::make_shared<rtpmididns::midirouter_t>();
+  rtpmididns::rtpmidi_remote_handler_t handler(router, aseq);
+  auto &mdns = *rtpmididns::mdns;
+  rtpmidid::rtpserver_t one("one", "0");
+  rtpmidid::rtpserver_t two("two", "0");
+  const auto one_port = std::to_string(one.port());
+
+  auto *a = up_listener(*router, "a", one, 1000ms);
+  auto *b = up_listener(*router, "b", two, 1000ms);
+  ASSERT_TRUE(a != nullptr && b != nullptr);
+  mdns.discover_event("b", "127.0.0.1", std::to_string(two.port()), 3);
+  mdns.remove_event("a", "127.0.0.1", one_port, 2);
+  ASSERT_TRUE(a->unannounced);
+  mdns.discover_event("b", "127.0.0.1", one_port, 2);
+  run_for(300ms);
+  ASSERT_EQUAL(count_peers<rtpmididns::local_alsa_listener_t>(*router), 2);
+  ASSERT_FALSE(a->unannounced);
+  ASSERT_FALSE(a->retention_armed);
+  ASSERT_TRUE(find_listener(*router, "b") == b);
+  ASSERT_EQUAL(b->discovered_endpoints(), size_t(1)); // its interface 3 one
+  ASSERT_EQUAL(one.peers.size(), size_t(1));
+  forget_peers(handler, *router);
+}
+
+// Retention is disarmed when the session comes back (a restarted server on
+// the same port), and armed when the listener's port loses its last
+// subscriber while unannounced (R6).
+void retention_ends_with_a_session_and_starts_with_no_subscriber() {
+  auto aseq = open_aseq("rtpm-test-n6-retention-2");
+  if (!aseq)
+    return;
+  discovery_without_avahi();
+  auto router = std::make_shared<rtpmididns::midirouter_t>();
+  rtpmididns::rtpmidi_remote_handler_t handler(router, aseq);
+  auto &mdns = *rtpmididns::mdns;
+  short_retention_t retention(800ms);
+
+  auto server = std::make_unique<rtpmidid::rtpserver_t>("server", "0");
+  const auto port = std::to_string(server->port());
+  auto *listener = up_listener(*router, "svc", *server, 100ms);
+  ASSERT_TRUE(listener != nullptr);
+  kill_without_goodbye(server);
+  rtpmidid::rtpserver_t restarted("server", port);
+  mdns.remove_event("svc", "127.0.0.1", port, 2); // lost, then a new session
+  run_for(1600ms);
+  ASSERT_TRUE(find_listener(*router, "svc") == listener);
+  ASSERT_TRUE(listener->session_up());
+  ASSERT_FALSE(listener->retention_armed);
+
+  listener->disconnect_from_remote_server(); // its last subscriber went
+  run_for(100ms);
+  ASSERT_TRUE(find_listener(*router, "svc") == listener);
+  ASSERT_TRUE(listener->retention_armed);
+  run_for(1000ms);
+  ASSERT_TRUE(find_listener(*router, "svc") == nullptr);
+  ASSERT_EQUAL(handler.peers.size(), size_t(0));
   forget_peers(handler, *router);
 }
 
@@ -738,6 +906,11 @@ int main(int argc, char **argv) {
       TEST(a_rename_heard_first_keeps_one_listener),
       TEST(a_name_is_not_moved_onto_an_endpoint_another_listener_serves),
       TEST(an_unannounced_listener_with_no_session_goes_after_its_retention),
+      TEST(a_rename_across_two_interfaces_keeps_one_listener),
+      TEST(a_listener_given_by_hand_follows_a_rename),
+      TEST(a_new_name_heard_before_the_old_ones_remove_is_kept),
+      TEST(an_endpoint_announced_under_a_busy_name_is_announced),
+      TEST(retention_ends_with_a_session_and_starts_with_no_subscriber),
   };
 
   testcase.run(argc, argv);
