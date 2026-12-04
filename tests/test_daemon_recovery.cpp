@@ -851,6 +851,37 @@ void an_endpoint_announced_under_a_busy_name_is_announced() {
   forget_peers(handler, *router);
 }
 
+// Rig, AC25 (2026-12-04): avahi renames a live service while another host
+// takes its old name; heard in the order "the old name moved to the other
+// host" (N3 replaces the endpoint, the session stays), then "the new name at
+// the endpoint of the session": the listener of that session takes the new
+// name, no second session.
+void a_rename_heard_after_the_old_name_moved_keeps_one_session() {
+  auto aseq = open_aseq("rtpm-test-n6-moved-first");
+  if (!aseq)
+    return;
+  discovery_without_avahi();
+  auto router = std::make_shared<rtpmididns::midirouter_t>();
+  rtpmididns::rtpmidi_remote_handler_t handler(router, aseq);
+  auto &mdns = *rtpmididns::mdns;
+  rtpmidid::rtpserver_t one("one", "0");
+  rtpmidid::rtpserver_t two("two", "0");
+  const auto one_port = std::to_string(one.port());
+
+  auto *listener = up_listener(*router, "svc", one, 1000ms);
+  ASSERT_TRUE(listener != nullptr);
+  mdns.discover_event("svc", "127.0.0.1", std::to_string(two.port()), 2);
+  ASSERT_TRUE(listener->session_at("127.0.0.1", one_port)); // N3 kept it
+  mdns.discover_event("svc #1", "127.0.0.1", one_port, 2);
+  run_for(300ms);
+  ASSERT_EQUAL(count_peers<rtpmididns::local_alsa_listener_t>(*router), 1);
+  ASSERT_TRUE(find_listener(*router, "svc #1") == listener);
+  ASSERT_TRUE(listener->has_discovered("127.0.0.1", one_port, 2));
+  ASSERT_EQUAL(one.peers.size(), size_t(1));
+  ASSERT_TRUE(listener->session_up());
+  forget_peers(handler, *router);
+}
+
 // Retention is disarmed when the session comes back (a restarted server on
 // the same port), and armed when the listener's port loses its last
 // subscriber while unannounced (R6).
@@ -910,6 +941,7 @@ int main(int argc, char **argv) {
       TEST(a_listener_given_by_hand_follows_a_rename),
       TEST(a_new_name_heard_before_the_old_ones_remove_is_kept),
       TEST(an_endpoint_announced_under_a_busy_name_is_announced),
+      TEST(a_rename_heard_after_the_old_name_moved_keeps_one_session),
       TEST(retention_ends_with_a_session_and_starts_with_no_subscriber),
   };
 
