@@ -1,3 +1,34 @@
+rtpmidid (26.06~1stagelab4) stable; urgency=medium
+
+  * RTP-MIDI sessions recover by themselves (1amfwm7fgu7): the client
+    tries once a second (no 30 s pause), judges clock sync in tries so a
+    stalled loop costs one try, draws a new token and 32-bit SSRC per
+    attempt and never looks up a discovered peer's host name again. A
+    lost session is back within about a second of the network's return.
+  * No more leaked ALSA ports (1amfwm7h80b): the server knows a session by
+    address, base port and SSRC; a repeated invitation makes no port, a
+    replaced session takes its port with it, a session without clock sync
+    for 60 s expires and an incomplete one goes after 5 s; a foreign
+    goodbye ends nothing.
+  * Discovery (1amfwm7fgu7): one endpoint per interface for a discovered
+    peer; an avahi REMOVE no longer ends a session that is up (kept
+    unannounced, gone with its peer's goodbye or after 30 min with no
+    session); a kept or re-announced service has its session checked at
+    once, so a restarted server costs seconds; one discovered endpoint is
+    served by one listener, so a service renamed by avahi keeps its
+    session instead of opening a second one (every message twice); a peer
+    also in [connect_to] is never removed by discovery.
+  * Journal lines for every lost, restored, replaced or expired session
+    and every discovery decision; an absent session is named once a
+    minute (1amfwm7fgu7).
+  * A port that cannot be made is an error; exit status 1 on an escaped
+    exception (1amfwm7fgu7).
+  * The shared library librtpmidid0 has no stable ABI: soname 0 is kept
+    and nothing in CUEMS links it; install both packages together
+    (1amfwm7fgu7, D12).
+
+ -- Ion Reguera <ion@stagelab.coop>  Fri, 04 Dec 2026 21:50:31 +0100
+
 rtpmidid (26.06~1stagelab3) stable; urgency=medium
 
   * Demote the CK latency exchange lines (rtppeer.cpp client/2 +
