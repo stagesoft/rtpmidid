@@ -89,7 +89,12 @@ void rtpmidi_remote_handler_t::discover_peer(const std::string &name,
       continue;
     }
     auto *waiter = dynamic_cast<local_alsa_listener_t *>(peer.alsawaiter.get());
-    if (waiter && waiter->has_discovered(address, port, interface))
+    // an unannounced one may have lost this interface's endpoint to an
+    // earlier REMOVE (seen on two interfaces): the same server is matched by
+    // its address and port on any interface
+    if (waiter && (waiter->has_discovered(address, port, interface) ||
+                   (waiter->unannounced &&
+                    waiter->has_discovered_anywhere(address, port))))
       holder = &peer;
   }
   if (holder) {
@@ -100,28 +105,38 @@ void rtpmidi_remote_handler_t::discover_peer(const std::string &name,
       // own endpoint on this interface goes, and the listener with it when
       // nothing else is left
       INFO("Service \"{}\" now at {}:{} on interface {}, which \"{}\" already "
-           "serves: not served twice",
-           name, address, port, interface, holder->name);
+           "serves: not served twice; its endpoint there goes from \"{}\"",
+           name, address, port, interface, holder->name, name);
       const auto holder_peer = holder->alsawaiter;
       drop_discovered_endpoint(name, interface);
       holder = nullptr;
       for (auto &peer : peers)
         if (peer.alsawaiter == holder_peer)
           holder = &peer;
-      if (!holder || find_peer(name) || !served->unannounced)
+      if (!holder)
         return;
+      if (find_peer(name)) {
+        // the name keeps its listener elsewhere: the holder keeps its own
+        // name, but its endpoint is announced (no retention for it)
+        served->add_endpoint(address, port, interface);
+        return;
+      }
+      // the newest name announced at an endpoint is its name: the holder
+      // takes it, announced or not (avahi will not announce it again)
     }
     if (served->has_endpoint_given_by_hand()) {
-      // it keeps the name it was given ([connect_to])
+      // its events come under the new name from now on; the listener keeps
+      // the name it was given ([connect_to])
       INFO("Service \"{}\" at {}:{} on interface {} is served by \"{}\", "
-           "given by hand",
-           name, address, port, interface, holder->name);
+           "given by hand: it keeps that name",
+           name, address, port, interface, served->remote_name);
+      holder->name = name;
       served->add_endpoint(address, port, interface);
       return;
     }
     INFO("Service renamed: \"{}\" -> \"{}\" ({}:{} on interface {}); its "
-         "listener and session kept",
-         holder->name, name, address, port, interface);
+         "listener, session and ALSA port (still named \"{}\") kept",
+         holder->name, name, address, port, interface, holder->name);
     holder->name = name;
     served->remote_name = name;
     served->add_endpoint(address, port, interface); // announced again, if not
@@ -150,14 +165,14 @@ void rtpmidi_remote_handler_t::discover_peer(const std::string &name,
   }
   if (router->add_peer(peer) == MIDIPEER_ID_INVALID)
     return;
-  watch_goodbye(peer);
+  watch_gone(peer);
   peers.push_back(known_remote_peer_t{name, peer});
 }
 
 // N4: an unannounced listener goes when its peer says goodbye, or when it has
 // had no session for its retention time; after the event that told it (the
 // client is still inside its own handling then).
-void rtpmidi_remote_handler_t::watch_goodbye(
+void rtpmidi_remote_handler_t::watch_gone(
     const std::shared_ptr<midipeer_t> &peer) {
   auto *alsawaiter = dynamic_cast<local_alsa_listener_t *>(peer.get());
   if (!alsawaiter)

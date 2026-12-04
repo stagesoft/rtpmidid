@@ -63,7 +63,7 @@ public:
 
   // N4: remove an unannounced listener once its peer says goodbye or it has
   // had no session for its retention time
-  void watch_goodbye(const std::shared_ptr<midipeer_t> &peer);
+  void watch_gone(const std::shared_ptr<midipeer_t> &peer);
   known_remote_peer_t *find_peer(const std::string &name);
   void drop_discovered_endpoint(const std::string &name, int interface);
 

@@ -93,7 +93,7 @@ local_alsa_listener_t::local_alsa_listener_t(const std::string &name_,
 local_alsa_listener_t::~local_alsa_listener_t() {
   // its client's last events (removed below) must not reach a listener that
   // is going
-  goodbye_connection.disconnect();
+  status_connection.disconnect();
   retention_timer.disable();
   if (aseq) {
     aseq->remove_port(alsaport);
@@ -195,6 +195,15 @@ bool local_alsa_listener_t::has_discovered(const std::string &hostname,
   return false;
 }
 
+bool local_alsa_listener_t::has_discovered_anywhere(
+    const std::string &hostname, const std::string &port) const {
+  for (auto &endpoint : endpoints)
+    if (endpoint.interface >= 0 && endpoint.hostname == hostname &&
+        endpoint.port == port)
+      return true;
+  return false;
+}
+
 void local_alsa_listener_t::arm_retention() {
   if (retention_armed)
     return;
@@ -281,7 +290,7 @@ void local_alsa_listener_t::connect_to_remote_server(
   // N4: an unannounced peer that says goodbye is gone; the owner removes this
   // listener (later, not inside the client's own event). One whose session is
   // lost otherwise has unannounced_retention to come back.
-  goodbye_connection = rtpclient->peer.status_change_event.connect(
+  status_connection = rtpclient->peer.status_change_event.connect(
       [this](rtpmidid::rtppeer_t::status_e status) {
         if (!unannounced)
           return;

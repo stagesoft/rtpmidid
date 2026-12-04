@@ -64,7 +64,7 @@ public:
   bool unannounced = false;
   enum class gone_e { GOODBYE, NO_SESSION };
   std::function<void(gone_e)> on_gone_while_unannounced;
-  rtpmidid::rtppeer_t::status_change_event_t::connection_t goodbye_connection;
+  rtpmidid::rtppeer_t::status_change_event_t::connection_t status_connection;
   // 30 min in the daemon; tests shorten it
   static std::chrono::milliseconds unannounced_retention; // NOLINT
   rtpmidid::poller_t::timer_t retention_timer;
@@ -109,6 +109,9 @@ public:
   // N4: this discovered endpoint (address, port and interface) is one of its
   bool has_discovered(const std::string &hostname, const std::string &port,
                       int interface) const;
+  // the same, on any interface
+  bool has_discovered_anywhere(const std::string &hostname,
+                               const std::string &port) const;
   // N4: its client has a session up (connected, clock sync answered)
   bool session_up() const;
   void mark_unannounced(int interface);
