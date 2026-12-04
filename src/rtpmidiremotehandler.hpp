@@ -61,9 +61,11 @@ public:
   void remove_peer(const std::string &name, const std::string &address,
                    const std::string &port, int interface = -1);
 
-  // N4: remove an unannounced listener once its peer says goodbye
-  void watch_goodbye(const std::string &name,
-                     const std::shared_ptr<midipeer_t> &peer);
+  // N4: remove an unannounced listener once its peer says goodbye or it has
+  // had no session for its retention time
+  void watch_goodbye(const std::shared_ptr<midipeer_t> &peer);
+  known_remote_peer_t *find_peer(const std::string &name);
+  void drop_discovered_endpoint(const std::string &name, int interface);
 
   bool check_if_add_peer(const std::string &name, const std::string &hostname,
                          const std::string &port);

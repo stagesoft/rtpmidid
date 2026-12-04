@@ -30,6 +30,9 @@
 #include "rtpmidid/rtpclient.hpp"
 
 namespace rtpmididns {
+std::chrono::milliseconds local_alsa_listener_t::unannounced_retention =
+    std::chrono::minutes(30); // NOLINT
+
 local_alsa_listener_t::local_alsa_listener_t(const std::string &name_,
                                              const std::string &hostname_,
                                              const std::string &port_,
@@ -88,6 +91,10 @@ local_alsa_listener_t::local_alsa_listener_t(const std::string &name_,
 }
 
 local_alsa_listener_t::~local_alsa_listener_t() {
+  // its client's last events (removed below) must not reach a listener that
+  // is going
+  goodbye_connection.disconnect();
+  retention_timer.disable();
   if (aseq) {
     aseq->remove_port(alsaport);
   }
@@ -116,6 +123,7 @@ void local_alsa_listener_t::add_endpoint(const std::string &hostname,
   } check_after{this, false};
   if (interface >= 0 && unannounced) {
     unannounced = false;
+    disarm_retention();
     check_after.due = true;
     INFO("Service announced again: {} ({}:{} on interface {})", remote_name,
          hostname, port, interface);
@@ -173,6 +181,42 @@ bool local_alsa_listener_t::has_endpoint_given_by_hand() const {
     if (endpoint.interface < 0)
       return true;
   return false;
+}
+
+bool local_alsa_listener_t::has_discovered(const std::string &hostname,
+                                           const std::string &port,
+                                           int interface) const {
+  if (interface < 0)
+    return false;
+  for (auto &endpoint : endpoints)
+    if (endpoint.interface == interface && endpoint.hostname == hostname &&
+        endpoint.port == port)
+      return true;
+  return false;
+}
+
+void local_alsa_listener_t::arm_retention() {
+  if (retention_armed)
+    return;
+  retention_armed = true;
+  INFO("No session with {}, which is not announced: it goes in {} s unless "
+       "the session or its service comes back",
+       remote_name,
+       std::chrono::duration_cast<std::chrono::seconds>(unannounced_retention)
+           .count());
+  retention_timer =
+      rtpmidid::poller.add_timer_event(unannounced_retention, [this] {
+        retention_armed = false;
+        if (unannounced && !session_up() && on_gone_while_unannounced)
+          on_gone_while_unannounced(gone_e::NO_SESSION);
+      });
+}
+
+void local_alsa_listener_t::disarm_retention() {
+  if (!retention_armed)
+    return;
+  retention_armed = false;
+  retention_timer.disable();
 }
 
 bool local_alsa_listener_t::session_up() const {
@@ -235,13 +279,22 @@ void local_alsa_listener_t::connect_to_remote_server(
   rtpclient->local_base_port_str = local_udp_port;
   this->rtpclient = rtpclient;
   // N4: an unannounced peer that says goodbye is gone; the owner removes this
-  // listener (later, not inside the client's own event).
+  // listener (later, not inside the client's own event). One whose session is
+  // lost otherwise has unannounced_retention to come back.
   goodbye_connection = rtpclient->peer.status_change_event.connect(
       [this](rtpmidid::rtppeer_t::status_e status) {
+        if (!unannounced)
+          return;
         if (status ==
-                rtpmidid::rtppeer_t::status_e::DISCONNECTED_PEER_DISCONNECTED &&
-            unannounced && on_goodbye_while_unannounced)
-          on_goodbye_while_unannounced();
+            rtpmidid::rtppeer_t::status_e::DISCONNECTED_PEER_DISCONNECTED) {
+          if (on_gone_while_unannounced)
+            on_gone_while_unannounced(gone_e::GOODBYE);
+          return;
+        }
+        if (status == rtpmidid::rtppeer_t::status_e::CONNECTED)
+          disarm_retention();
+        else if (status & rtpmidid::rtppeer_t::status_e::DISCONNECTED)
+          arm_retention();
       });
   rtpclient->add_server_addresses(client_endpoints());
 }
@@ -251,6 +304,10 @@ void local_alsa_listener_t::disconnect_from_remote_server() {
   router->remove_peer(rtpmidiclientworker_peer_id);
   // rtpclient = nullptr; // for me, this is dead
   local_name = "";
+  // N4: no subscriber, no session: an unannounced listener then waits for
+  // its service no longer than one whose session was lost (R6)
+  if (unannounced)
+    arm_retention();
 }
 
 void local_alsa_listener_t::send_midi(midipeer_id_t from,

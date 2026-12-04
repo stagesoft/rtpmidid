@@ -58,11 +58,17 @@ public:
   // loses its last subscriber): told when the endpoints change.
   std::weak_ptr<rtpmidid::rtpclient_t> rtpclient;
   // N4 (1amfwm7fgu7, D14): avahi removed the service while its session was up;
-  // the last endpoint and the session stay. Its owner is told when the peer
-  // says goodbye meanwhile (the listener then goes).
+  // the last endpoint and the session stay. Its owner is told when the
+  // listener should go: its peer said goodbye, or (Spec rev 8, Ion
+  // 2026-12-04) it has had no session for `unannounced_retention`.
   bool unannounced = false;
-  std::function<void()> on_goodbye_while_unannounced;
+  enum class gone_e { GOODBYE, NO_SESSION };
+  std::function<void(gone_e)> on_gone_while_unannounced;
   rtpmidid::rtppeer_t::status_change_event_t::connection_t goodbye_connection;
+  // 30 min in the daemon; tests shorten it
+  static std::chrono::milliseconds unannounced_retention; // NOLINT
+  rtpmidid::poller_t::timer_t retention_timer;
+  bool retention_armed = false;
   std::string hostname;
   std::string port;
 
@@ -100,11 +106,18 @@ public:
   size_t discovered_endpoints() const;
   bool has_discovered_endpoint(int interface) const;
   bool has_endpoint_given_by_hand() const;
+  // N4: this discovered endpoint (address, port and interface) is one of its
+  bool has_discovered(const std::string &hostname, const std::string &port,
+                      int interface) const;
   // N4: its client has a session up (connected, clock sync answered)
   bool session_up() const;
   void mark_unannounced(int interface);
   // N5 (D15): its client checks the session now (one clock sync)
   void check_session();
+  // N4: while unannounced with no session, the listener goes after
+  // unannounced_retention unless the session or the service comes back
+  void arm_retention();
+  void disarm_retention();
   std::vector<rtpmidid::rtpclient_t::endpoint_t> client_endpoints() const;
   void endpoints_changed();
   void connect_to_remote_server(const std::string &portname);
