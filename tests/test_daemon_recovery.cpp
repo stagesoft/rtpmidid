@@ -867,16 +867,23 @@ void a_rename_heard_after_the_old_name_moved_keeps_one_session() {
   rtpmidid::rtpserver_t one("one", "0");
   rtpmidid::rtpserver_t two("two", "0");
   const auto one_port = std::to_string(one.port());
+  const auto two_port = std::to_string(two.port());
 
   auto *listener = up_listener(*router, "svc", one, 1000ms);
   ASSERT_TRUE(listener != nullptr);
-  mdns.discover_event("svc", "127.0.0.1", std::to_string(two.port()), 2);
+  mdns.discover_event("svc", "127.0.0.1", two_port, 2);
   ASSERT_TRUE(listener->session_at("127.0.0.1", one_port)); // N3 kept it
   mdns.discover_event("svc #1", "127.0.0.1", one_port, 2);
   run_for(300ms);
-  ASSERT_EQUAL(count_peers<rtpmididns::local_alsa_listener_t>(*router), 1);
+  // the session's listener takes the new name; the host that took "svc" is
+  // another export and gets a listener of its own (change review, 12-04)
+  ASSERT_EQUAL(count_peers<rtpmididns::local_alsa_listener_t>(*router), 2);
   ASSERT_TRUE(find_listener(*router, "svc #1") == listener);
   ASSERT_TRUE(listener->has_discovered("127.0.0.1", one_port, 2));
+  ASSERT_FALSE(listener->has_discovered_anywhere("127.0.0.1", two_port));
+  auto *other = find_listener(*router, "svc");
+  ASSERT_TRUE(other != nullptr && other != listener);
+  ASSERT_TRUE(other->has_discovered("127.0.0.1", two_port, 2));
   ASSERT_EQUAL(one.peers.size(), size_t(1));
   ASSERT_TRUE(listener->session_up());
   forget_peers(handler, *router);
