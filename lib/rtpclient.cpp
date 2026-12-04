@@ -182,14 +182,17 @@ void rtpclient_t::rebuild_pending() {
 }
 
 std::string rtpclient_t::peer_label() const {
-  const std::string name =
-      peer.remote_name.empty() ? std::string("?") : peer.remote_name;
+  const std::string name = !peer.remote_name.empty() ? peer.remote_name
+                           : !known_name.empty()     ? known_name
+                                                     : std::string("?");
   return FMT::format("{} ({}:{})", name, resolve_next_dns_endpoint.hostname,
                      resolve_next_dns_endpoint.port);
 }
 
 // C7: the session is away from now on (or has never been up).
 void rtpclient_t::note_down(const std::string &reason) {
+  if (!peer.remote_name.empty())
+    known_name = peer.remote_name;
   if (peer.is_connected() || state == SendCkShort || state == SendCkLong ||
       state == WaitSendCkShort || state == WaitSendCkLong ||
       state == DisconnectBecauseCKTimeout) {
@@ -567,6 +570,8 @@ void rtpclient_t::state_all_connected() {
 
   has_last_connected = true;
   last_connected = resolve_next_dns_endpoint;
+  if (!peer.remote_name.empty())
+    known_name = peer.remote_name;
   if (session_lost) {
     INFO("Session restored: {} after {} s", peer_label(),
          seconds_since(down_since));

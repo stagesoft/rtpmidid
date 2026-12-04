@@ -146,6 +146,9 @@ public:
   std::chrono::steady_clock::time_point down_since{};
   std::chrono::steady_clock::time_point last_still_no_session{};
   int invitations_while_down = 0;
+  // the server's name once known: the peer forgets it when the session ends,
+  // and the lines about an absent session still name it
+  std::string known_name;
 
 public:
   rtpclient_t(std::string name);
@@ -185,6 +188,9 @@ private:
   std::vector<std::string> addresses_of(const endpoint_t &endpoint);
   void note_down(const std::string &reason);
   void still_no_session();
+
+public:
+  // "<server's name> (<address>:<port>)", as the journal lines say it
   std::string peer_label() const;
 };
 } // namespace rtpmidid
