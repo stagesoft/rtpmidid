@@ -83,25 +83,59 @@ void rtpmidi_remote_handler_t::discover_peer(const std::string &name,
   // message twice.
   known_remote_peer_t *named = nullptr;
   known_remote_peer_t *holder = nullptr;
+  bool by_session = false;
   for (auto &peer : peers) {
     if (peer.name == name) {
       named = &peer;
       continue;
     }
     auto *waiter = dynamic_cast<local_alsa_listener_t *>(peer.alsawaiter.get());
+    if (!waiter)
+      continue;
     // an unannounced one may have lost this interface's endpoint to an
     // earlier REMOVE (seen on two interfaces): the same server is matched by
-    // its address and port on any interface; and a listener whose name moved
-    // elsewhere (N3) while its session stayed here serves this endpoint still
-    if (waiter && (waiter->has_discovered(address, port, interface) ||
-                   (waiter->unannounced &&
-                    waiter->has_discovered_anywhere(address, port)) ||
-                   waiter->session_at(address, port)))
+    // its address and port on any interface. The first such record wins over
+    // a listener matched by its session only.
+    if (waiter->has_discovered(address, port, interface) ||
+        (waiter->unannounced &&
+         waiter->has_discovered_anywhere(address, port))) {
+      if (!holder || by_session) {
+        holder = &peer;
+        by_session = false;
+      }
+    } else if (!holder && waiter->session_at(address, port)) {
+      // a listener whose name moved elsewhere (N3) while its session stayed
+      // here serves this endpoint still
       holder = &peer;
+      by_session = true;
+    }
   }
   if (holder) {
     auto *served =
         dynamic_cast<local_alsa_listener_t *>(holder->alsawaiter.get());
+    // Matched by its session only: its discovered endpoints elsewhere are the
+    // export that took its old name on another host, not this one. They are
+    // handed to a listener of their own once this endpoint is served.
+    std::vector<local_alsa_listener_t::endpoint_t> displaced;
+    const std::string displaced_name = holder->name;
+    if (by_session)
+      for (auto &endpoint : served->endpoints)
+        if (endpoint.interface >= 0 &&
+            !(endpoint.hostname == address && endpoint.port == port))
+          displaced.push_back(endpoint);
+    auto rehome = [&] {
+      for (auto &endpoint : displaced)
+        if (endpoint.interface != interface)
+          served->remove_discovered_endpoint(endpoint.interface);
+      for (auto &endpoint : displaced) {
+        INFO("Service \"{}\" at {}:{} on interface {} is another export than "
+             "the session of \"{}\" at {}:{}: it gets a listener of its own",
+             displaced_name, endpoint.hostname, endpoint.port,
+             endpoint.interface, name, address, port);
+        discover_peer(displaced_name, endpoint.hostname, endpoint.port,
+                      endpoint.interface);
+      }
+    };
     if (named) {
       // the name is not moved onto an endpoint another listener serves: its
       // own endpoint on this interface goes, and the listener with it when
@@ -119,8 +153,11 @@ void rtpmidi_remote_handler_t::discover_peer(const std::string &name,
         return;
       if (find_peer(name)) {
         // the name keeps its listener elsewhere: the holder keeps its own
-        // name, but its endpoint is announced (no retention for it)
-        served->add_endpoint(address, port, interface);
+        // name, but its endpoint is announced (no retention for it). One
+        // matched by its session only keeps its endpoints as they are: they
+        // are its name's, and its session goes on until it ends
+        if (!by_session)
+          served->add_endpoint(address, port, interface);
         return;
       }
       // the newest name announced at an endpoint is its name: the holder
@@ -134,6 +171,7 @@ void rtpmidi_remote_handler_t::discover_peer(const std::string &name,
            name, address, port, interface, served->remote_name);
       holder->name = name;
       served->add_endpoint(address, port, interface);
+      rehome();
       return;
     }
     INFO("Service renamed: \"{}\" -> \"{}\" ({}:{} on interface {}); its "
@@ -142,6 +180,7 @@ void rtpmidi_remote_handler_t::discover_peer(const std::string &name,
     holder->name = name;
     served->remote_name = name;
     served->add_endpoint(address, port, interface); // announced again, if not
+    rehome();
     return;
   }
   if (named) {
