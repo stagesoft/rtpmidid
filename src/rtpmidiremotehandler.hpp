@@ -14,6 +14,8 @@
  *
  * You should have received a copy of the GNU General Public License
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
+ *
+ * SPDX-FileContributor: Ion Reguera <ion@stagelab.coop>
  */
 
 #pragma once
@@ -38,23 +40,32 @@ public:
   };
 
   rtpmidid::connection_t<const std::string &, const std::string &,
-                         const std::string &>
+                         const std::string &, int>
       discover_connection;
   rtpmidid::connection_t<const std::string &, const std::string &,
-                         const std::string &>
+                         const std::string &, int>
       remove_connection;
 
   std::shared_ptr<midirouter_t> router;
   std::shared_ptr<aseq_t> aseq;
   std::vector<known_remote_peer_t> peers;
+  // N4: work deferred to the poller checks this first; it dies with the
+  // handler, so a goodbye that arrives later touches nothing of it
+  std::shared_ptr<bool> alive = std::make_shared<bool>(true);
 
   rtpmidi_remote_handler_t(std::shared_ptr<midirouter_t>,
                            std::shared_ptr<aseq_t>);
 
-  void discover_peer(const std::string &name, const std::string &hostname,
-                     const std::string &port);
-  void remove_peer(const std::string &name, const std::string &hostname,
-                   const std::string &port);
+  void discover_peer(const std::string &name, const std::string &address,
+                     const std::string &port, int interface = -1);
+  void remove_peer(const std::string &name, const std::string &address,
+                   const std::string &port, int interface = -1);
+
+  // N4: remove an unannounced listener once its peer says goodbye or it has
+  // had no session for its retention time
+  void watch_gone(const std::shared_ptr<midipeer_t> &peer);
+  known_remote_peer_t *find_peer(const std::string &name);
+  void drop_discovered_endpoint(const std::string &name, int interface);
 
   bool check_if_add_peer(const std::string &name, const std::string &hostname,
                          const std::string &port);
